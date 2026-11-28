@@ -10,18 +10,14 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: Build Windows
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-14
-            target: universal-apple-darwin
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+          - target: x86_64-pc-windows-msvc
+            artifact: msi
 
     steps:
       - name: Checkout repository
@@ -37,12 +33,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -65,7 +55,7 @@ jobs:
           releaseBody: |
             ## Archive App ${{ github.ref_name }}
             
-            A modern, minimal archive manager for Windows, macOS and Linux.
+            A modern, minimal archive manager for Windows.
             
             ### Supported Formats
             - ZIP (create, extract, add, delete, test)
@@ -75,7 +65,7 @@ jobs:
             - RAR (extract, test - requires WinRAR on Windows)
             
             ### Downloads
-            See assets below for your platform.
+            See assets below.
           releaseDraft: false
           prerelease: false
           args: --target ${{ matrix.target }}
