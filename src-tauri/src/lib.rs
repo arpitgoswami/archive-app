@@ -8,6 +8,7 @@ mod rar;
 mod single;
 mod create;
 mod detect;
+#[macro_use]
 mod commands;
 
 use crate::commands::*;

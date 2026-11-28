@@ -43,7 +43,7 @@ pub fn list_tar<P: AsRef<Path>>(path: P, _password: Option<&str>) -> Result<Arch
         let packed = size; // TAR doesn't compress internally
         let method = "tar".to_string();
 
-        let modified = header.mtime_ok().map(|t| t as i64 * 1000);
+        let modified = header.mtime().ok().map(|t| t as i64 * 1000);
 
         entries.push(ArchiveEntry {
             index: i,
@@ -112,7 +112,7 @@ pub fn list_tar_gz<P: AsRef<Path>>(path: P, _password: Option<&str>) -> Result<A
         let packed = size;
         let method = "gzip".to_string();
 
-        let modified = header.mtime_ok().map(|t| t as i64 * 1000);
+        let modified = header.mtime().ok().map(|t| t as i64 * 1000);
 
         entries.push(ArchiveEntry {
             index: i,
@@ -181,7 +181,7 @@ pub fn list_tar_bz2<P: AsRef<Path>>(path: P, _password: Option<&str>) -> Result<
         let packed = size;
         let method = "bzip2".to_string();
 
-        let modified = header.mtime_ok().map(|t| t as i64 * 1000);
+        let modified = header.mtime().ok().map(|t| t as i64 * 1000);
 
         entries.push(ArchiveEntry {
             index: i,
@@ -256,7 +256,7 @@ fn extract_tar_internal<R: Read>(
         if idx >= all_entries.len() {
             continue;
         }
-        let mut entry = std::mem::take(&mut all_entries[idx]);
+        let mut entry = all_entries[idx].by_ref();
         let name = entry.path()?.to_string_lossy().to_string().replace('\\', "/");
 
         if !entry_is_safe(&name) {
@@ -293,7 +293,7 @@ fn extract_tar_internal<R: Read>(
         }
 
         // Set file time
-        if let Ok(Some(mtime)) = entry.header().mtime_ok() {
+        if let Ok(mtime) = entry.header().mtime() {
             if let Some(dt) = DateTime::from_timestamp(mtime as i64, 0) {
                 let ft = filetime::FileTime::from_system_time(dt.into());
                 let _ = filetime::set_file_times(&out_path, ft, ft);
@@ -329,7 +329,9 @@ pub fn extract_tar<P: AsRef<Path>, D: AsRef<Path>>(
     let dest = dest.as_ref();
 
     let total_bytes = if let Some(ids) = entry_indices {
-        let entries: Vec<_> = Archive::new(BufReader::new(File::open(&path)?)).entries()?.filter_map(|e| e.ok()).collect();
+        let file2 = File::open(&path)?;
+        let mut archive2 = Archive::new(BufReader::new(file2));
+        let entries: Vec<_> = archive2.entries()?.filter_map(|e| e.ok()).collect();
         ids.iter().filter_map(|&i| entries.get(i)).map(|e| e.header().size().unwrap_or(0)).sum()
     } else {
         std::fs::metadata(&path)?.len()

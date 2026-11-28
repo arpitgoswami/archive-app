@@ -24,7 +24,7 @@ fn sevenz_entry_to_entry(entry: &SevenzEntry, index: usize) -> ArchiveEntry {
 }
 
 pub fn list_sevenz<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<ArchiveInfo> {
-    let pwd = password.map(|p| Password::from(p.to_string())).unwrap_or(Password::empty());
+    let pwd = password.map(|p| Password::new(p)).unwrap_or(Password::empty());
     let reader = ArchiveReader::open(&path, pwd)?;
     let path_str = path.as_ref().to_string_lossy().to_string();
     let name = path.as_ref().file_name()
@@ -33,7 +33,7 @@ pub fn list_sevenz<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<Ar
         .to_string();
     let archive_size = std::fs::metadata(&path)?.len();
 
-    let entries_data = reader.archive();
+    let archive = reader.archive();
     let mut entries = Vec::new();
     let mut total_size = 0u64;
     let mut total_packed = 0u64;
@@ -41,7 +41,7 @@ pub fn list_sevenz<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<Ar
     let mut dir_count = 0;
     let mut encrypted = false;
 
-    for (i, entry) in entries_data.entries.iter().enumerate() {
+    for (i, entry) in archive.files.iter().enumerate() {
         if !entry_is_safe(&entry.name) {
             continue;
         }
@@ -78,7 +78,7 @@ pub fn list_sevenz<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<Ar
         dir_count,
         encrypted,
         comment: None,
-        solid: entries_data.entries.iter().any(|e| e.has_stream && !e.is_directory),
+        solid: archive.files.iter().any(|e| e.has_stream && !e.is_directory),
         archive_size,
     })
 }
@@ -91,21 +91,24 @@ pub fn extract_sevenz<P: AsRef<Path>, D: AsRef<Path>>(
     overwrite: bool,
     app_handle: Option<&tauri::AppHandle>,
 ) -> Result<()> {
-    let pwd = password.map(|p| Password::from(p.to_string())).unwrap_or(Password::empty());
+    let pwd = password.map(|p| Password::new(p)).unwrap_or(Password::empty());
     let mut reader = ArchiveReader::open(&path, pwd)?;
     let dest = dest.as_ref();
 
-    let entries_data = reader.archive();
-    let entries = &entries_data.entries;
+    let archive = reader.archive();
+    // Collect entry info we need before the loop to avoid borrow conflicts
+    let entry_infos: Vec<_> = archive.files.iter().map(|e| {
+        (e.name.clone(), e.is_directory, e.size, e.has_last_modified_date, e.last_modified_date.clone())
+    }).collect();
 
     let indices: Vec<usize> = if let Some(ids) = entry_indices {
         ids.to_vec()
     } else {
-        (0..entries.len()).collect()
+        (0..entry_infos.len()).collect()
     };
 
     let total_entries = indices.len();
-    let total_bytes: u64 = indices.iter().filter_map(|&i| entries.get(i)).filter(|e| !e.is_directory).map(|e| e.size).sum();
+    let total_bytes: u64 = indices.iter().filter_map(|&i| entry_infos.get(i)).filter(|e| !e.1).map(|e| e.2).sum();
     let mut processed = 0;
     let mut processed_bytes = 0u64;
 
@@ -116,11 +119,11 @@ pub fn extract_sevenz<P: AsRef<Path>, D: AsRef<Path>>(
 
     for &idx in &indices {
         check_cancel()?;
-        if idx >= entries.len() {
+        if idx >= entry_infos.len() {
             continue;
         }
-        let entry = &entries[idx];
-        let name = entry.name.clone();
+        let (name, is_dir, size, has_last_modified_date, last_modified_date) = &entry_infos[idx];
+        let name = name.clone();
 
         if !entry_is_safe(&name) {
             continue;
@@ -133,12 +136,12 @@ pub fn extract_sevenz<P: AsRef<Path>, D: AsRef<Path>>(
             let _ = emit_progress(app, prog);
         }
 
-        if entry.is_directory {
+        if *is_dir {
             std::fs::create_dir_all(&out_path)?;
         } else {
             if out_path.exists() && !overwrite {
                 processed += 1;
-                processed_bytes += entry.size;
+                processed_bytes += *size;
                 continue;
             }
 
@@ -155,15 +158,18 @@ pub fn extract_sevenz<P: AsRef<Path>, D: AsRef<Path>>(
                     Ok(true)
                 }
             })?;
-            processed_bytes += entry.size;
+            processed_bytes += *size;
         }
 
         // Set file time
-        if entry.has_last_modified_date && entry.last_modified_date.0 > 0 {
-            if let Some(dt) = crate::model::nt_time_to_unix_ms(entry.last_modified_date) {
-                if let Some(local) = DateTime::from_timestamp_millis(dt) {
-                    let ft = filetime::FileTime::from_system_time(local.into());
-                    let _ = filetime::set_file_times(&out_path, ft, ft);
+        if *has_last_modified_date {
+            let nt_raw: u64 = (*last_modified_date).into();
+            if nt_raw > 0 {
+                if let Some(dt) = crate::model::nt_time_to_unix_ms(*last_modified_date) {
+                    if let Some(local) = DateTime::from_timestamp_millis(dt) {
+                        let ft = filetime::FileTime::from_system_time(local.into());
+                        let _ = filetime::set_file_times(&out_path, ft, ft);
+                    }
                 }
             }
         }
@@ -204,8 +210,7 @@ pub fn create_sevenz(
     let mut processed = 0;
     let mut processed_bytes = 0u64;
 
-    let writer = ArchiveWriter::create(&output_path)?;
-    let mut writer = writer;
+    let mut writer = ArchiveWriter::create(&output_path)?;
 
     if let Some(app) = app_handle {
         let prog = create_progress("create", ProgressPhase::Start, 0, total_files, "", 0, total_bytes);
@@ -227,7 +232,7 @@ pub fn create_sevenz(
         let mut entry = if is_dir {
             SevenzEntry::new_directory(&arc_name)
         } else {
-            SevenzEntry::from_path(&src_path, arc_name)
+            SevenzEntry::from_path(&src_path, arc_name.clone())
         };
 
         if let Ok(modified) = meta.modified() {
@@ -264,9 +269,8 @@ pub fn create_sevenz(
 }
 
 pub fn test_sevenz<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<TestReport> {
-    let pwd = password.map(|p| Password::from(p.to_string())).unwrap_or(Password::empty());
+    let pwd = password.map(|p| Password::new(p)).unwrap_or(Password::empty());
     let mut reader = ArchiveReader::open(&path, pwd)?;
-    let entries_data = reader.archive();
     let mut errors = Vec::new();
     let mut ok = true;
     let mut entries = 0;

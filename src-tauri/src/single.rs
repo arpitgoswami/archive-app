@@ -189,7 +189,7 @@ fn create_single(
     };
 
     if let Some(app) = app_handle {
-        let prog = create_progress("create", ProgressPhase::Start, 0, 1, src_path, 0, size);
+        let prog = create_progress("create", ProgressPhase::Start, 0, 1, &src_path.to_string_lossy(), 0, size);
         let _ = emit_progress(app, prog);
     }
 

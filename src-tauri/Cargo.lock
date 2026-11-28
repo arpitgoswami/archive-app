@@ -96,6 +96,7 @@ dependencies = [
  "tauri-plugin-opener",
  "thiserror 2.0.21",
  "time",
+ "tokio",
  "unrar",
  "walkdir",
  "zip",

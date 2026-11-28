@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tauri::Emitter;
 use time;
 use walkdir::WalkDir;
-use zip::write::{FileOptions, ZipWriter};
+use zip::write::{FileOptions, SimpleFileOptions, ZipWriter};
 use zip::read::ZipArchive;
 use zip::CompressionMethod;
 use zip::AesMode;
@@ -140,8 +140,16 @@ pub fn extract_zip<P: AsRef<Path>, D: AsRef<Path>>(
 
     for &idx in &indices {
         check_cancel()?;
-        let mut file = archive.by_index(idx)?;
-        let name = file.name().to_string();
+        
+        // Get file info first, then drop the file to avoid multiple borrows
+        let (name, is_dir, size, last_modified) = {
+            let mut file = archive.by_index(idx)?;
+            let name = file.name().to_string();
+            let is_dir = file.is_dir();
+            let size = file.size();
+            let last_modified = file.last_modified();
+            (name, is_dir, size, last_modified)
+        };
 
         if !entry_is_safe(&name) {
             continue;
@@ -154,14 +162,12 @@ pub fn extract_zip<P: AsRef<Path>, D: AsRef<Path>>(
             let _ = emit_progress(app, prog);
         }
 
-        if file.is_dir() {
+        if is_dir {
             std::fs::create_dir_all(&out_path)?;
         } else {
             if out_path.exists() && !overwrite {
                 processed += 1;
-                if let Ok(f) = archive.by_index(idx) {
-                    processed_bytes += f.size();
-                }
+                processed_bytes += size;
                 continue;
             }
 
@@ -172,17 +178,17 @@ pub fn extract_zip<P: AsRef<Path>, D: AsRef<Path>>(
             let mut outfile = std::fs::File::create(&out_path)?;
 
             let mut reader: Box<dyn std::io::Read> = if let Some(pw) = password {
-                Box::new(file.by_index_decrypt(idx, pw.as_bytes())?)
+                Box::new(archive.by_index_decrypt(idx, pw.as_bytes())?)
             } else {
-                Box::new(file)
+                Box::new(archive.by_index(idx)?)
             };
 
             std::io::copy(&mut reader, &mut outfile)?;
-            processed_bytes += file.size();
+            processed_bytes += size;
         }
 
         // Set file time
-        if let Some(dt) = file.last_modified() {
+        if let Some(dt) = last_modified {
             let naive = chrono::NaiveDate::from_ymd_opt(dt.year() as i32, dt.month() as u32, dt.day() as u32)
                 .and_then(|d| d.and_hms_opt(dt.hour() as u32, dt.minute() as u32, dt.second() as u32));
             if let Some(naive) = naive {
@@ -249,14 +255,14 @@ pub fn create_zip(
         let is_dir = meta.is_dir();
         let size = meta.len();
 
-        let mut options = FileOptions::default()
+        let mut options: SimpleFileOptions = SimpleFileOptions::default()
             .compression_method(compression)
             .compression_level(Some(level))
             .large_file(size >= 0xFFFFFFFF);
 
         if let Ok(modified) = meta.modified() {
             if let Ok(dt) = time::OffsetDateTime::try_from(modified) {
-                if let Ok(zip_dt) = zip::DateTime::from_time(dt) {
+                if let Ok(zip_dt) = zip::DateTime::try_from(dt) {
                     options = options.last_modified_time(zip_dt);
                 }
             }
@@ -268,9 +274,29 @@ pub fn create_zip(
         } else {
             options = options.unix_permissions(0o644);
             if let Some(pw) = &spec.password {
-                options = options.with_aes_encryption(AesMode::Aes256, pw);
+                // Use ExtendedFileOptions for AES encryption
+                let ext_options: zip::write::FileOptions<'_, zip::write::ExtendedFileOptions> = zip::write::FileOptions::default()
+                    .compression_method(compression)
+                    .compression_level(Some(level))
+                    .large_file(size >= 0xFFFFFFFF)
+                    .unix_permissions(0o644)
+                    .with_aes_encryption(AesMode::Aes256, pw);
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(dt) = time::OffsetDateTime::try_from(modified) {
+                        if let Ok(zip_dt) = zip::DateTime::try_from(dt) {
+                            writer.start_file(&arc_name, ext_options.last_modified_time(zip_dt))?;
+                        } else {
+                            writer.start_file(&arc_name, ext_options)?;
+                        }
+                    } else {
+                        writer.start_file(&arc_name, ext_options)?;
+                    }
+                } else {
+                    writer.start_file(&arc_name, ext_options)?;
+                }
+            } else {
+                writer.start_file(&arc_name, options)?;
             }
-            writer.start_file(&arc_name, options)?;
             let mut src_file = std::fs::File::open(&src_path)?;
             std::io::copy(&mut src_file, &mut writer)?;
         }
@@ -302,14 +328,16 @@ pub fn test_zip<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<TestR
     let mut entries = 0;
 
     for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        let name = file.name().to_string();
+        let name = {
+            let file = archive.by_index(i)?;
+            file.name().to_string()
+        };
         entries += 1;
 
         let mut reader: Box<dyn std::io::Read> = if let Some(pw) = password {
-            Box::new(file.by_index_decrypt(i, pw.as_bytes())?)
+            Box::new(archive.by_index_decrypt(i, pw.as_bytes())?)
         } else {
-            Box::new(file)
+            Box::new(archive.by_index(i)?)
         };
 
         let mut buf = vec![0u8; 8192];
@@ -343,6 +371,8 @@ pub fn add_to_zip<P: AsRef<Path>>(path: P, sources: &[String]) -> Result<usize> 
         let file = existing.by_index(i)?;
         let name = file.name().to_string();
         let is_dir = file.is_dir();
+        let method = file.compression();
+        let modified = file.last_modified();
         let data = if !is_dir {
             let mut reader: Box<dyn std::io::Read> = if file.encrypted() {
                 return Err(crate::error::ArchiveError::Other("Cannot add to encrypted archive without password".to_string()));
@@ -355,8 +385,6 @@ pub fn add_to_zip<P: AsRef<Path>>(path: P, sources: &[String]) -> Result<usize> 
         } else {
             None
         };
-        let method = file.compression();
-        let modified = file.last_modified();
         existing_entries.push((name, is_dir, data, method, modified));
     }
 
@@ -365,7 +393,7 @@ pub fn add_to_zip<P: AsRef<Path>>(path: P, sources: &[String]) -> Result<usize> 
     let mut writer = ZipWriter::new(new_file);
 
     for (name, is_dir, data, method, modified) in existing_entries {
-        let mut options = FileOptions::default().compression_method(method);
+        let mut options: SimpleFileOptions = SimpleFileOptions::default().compression_method(method);
         if let Some(dt) = modified {
             options = options.last_modified_time(dt);
         }
@@ -389,14 +417,14 @@ pub fn add_to_zip<P: AsRef<Path>>(path: P, sources: &[String]) -> Result<usize> 
         let meta = std::fs::metadata(&src_path)?;
         let is_dir = meta.is_dir();
 
-        let mut options = FileOptions::default()
+        let mut options: SimpleFileOptions = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(6))
             .large_file(meta.len() >= 0xFFFFFFFF);
 
         if let Ok(modified) = meta.modified() {
             if let Ok(dt) = time::OffsetDateTime::try_from(modified) {
-                if let Ok(zip_dt) = zip::DateTime::from_time(dt) {
+                if let Ok(zip_dt) = zip::DateTime::try_from(dt) {
                     options = options.last_modified_time(zip_dt);
                 }
             }
@@ -444,7 +472,7 @@ pub fn delete_from_zip<P: AsRef<Path>>(path: P, names: &[String]) -> Result<usiz
         let method = file.compression();
         let modified = file.last_modified();
 
-        let mut options = FileOptions::default().compression_method(method);
+        let mut options: SimpleFileOptions = SimpleFileOptions::default().compression_method(method);
         if let Some(dt) = modified {
             options = options.last_modified_time(dt);
         }

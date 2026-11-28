@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::Emitter;
+use tokio::sync::Mutex;
+
+pub struct CancelState(pub Mutex<bool>);
 
 static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
 

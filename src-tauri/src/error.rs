@@ -10,7 +10,7 @@ pub enum ArchiveError {
     Zip(#[from] zip::result::ZipError),
 
     #[error("TAR error: {0}")]
-    Tar(#[from] tar::Error),
+    Tar(std::io::Error),
 
     #[error("7z error: {0}")]
     SevenZ(#[from] sevenz_rust2::Error),
@@ -19,7 +19,7 @@ pub enum ArchiveError {
     Rar(#[from] unrar::error::UnrarError),
 
     #[error("flate2 error: {0}")]
-    Flate2(#[from] flate2::Error),
+    Flate2(String),
 
     #[error("bzip2 error: {0}")]
     Bzip2(#[from] bzip2::Error),

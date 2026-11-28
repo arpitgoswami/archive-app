@@ -217,10 +217,11 @@ pub fn file_time_to_unix_ms(file_time: u64) -> Option<i64> {
 }
 
 pub fn nt_time_to_unix_ms(nt_time: sevenz_rust2::NtTime) -> Option<i64> {
-    if nt_time.0 == 0 {
+    let raw: u64 = nt_time.into();
+    if raw == 0 {
         return None;
     }
-    file_time_to_unix_ms(nt_time.0)
+    file_time_to_unix_ms(raw)
 }
 
 pub fn normalize_path(path: &Path) -> PathBuf {
