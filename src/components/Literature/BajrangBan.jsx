@@ -3,9 +3,9 @@ function BajrangBan() {
     <>
       <div className="inkut-font text-4xl font-semibold">|| दोहा ||</div>
       <div className="inkut-font py-4 font-medium">
-        "निश्चय प्रेम प्रतीति ते, बिनय करैं सनमान।"
+        &ldquo;निश्चय प्रेम प्रतीति ते, बिनय करैं सनमान।&rdquo;
         <br />
-        "तेहि के कारज सकल शुभ, सिद्ध करैं हनुमान॥"
+        &ldquo;तेहि के कारज सकल शुभ, सिद्ध करैं हनुमान॥&rdquo;
       </div>
 
       <div className="inkut-font pt-4 text-4xl font-semibold">|| चौपाई ||</div>
@@ -83,9 +83,9 @@ function BajrangBan() {
 
       <div className="inkut-font pt-4 text-4xl font-semibold">|| दोहा ||</div>
       <div className="inkut-font pt-4 font-medium">
-        "प्रेम प्रतीतहि कपि भजै, सदा धरैं उर ध्यान।"
+        &ldquo;प्रेम प्रतीतहि कपि भजै, सदा धरैं उर ध्यान।&rdquo;
         <br />
-        "तेहि के कारज सकल शुभ, सिद्घ करैं हनुमान।।"
+        &ldquo;तेहि के कारज सकल शुभ, सिद्घ करैं हनुमान।।&rdquo;
       </div>
     </>
   );
